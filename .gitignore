@@ -1,4 +1,6 @@
 .venv/
+__pycache__/
+*.pyc
 token.json
 client_secret.json
 liked_videos.csv

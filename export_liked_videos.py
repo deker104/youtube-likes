@@ -43,8 +43,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--proxy",
-        default="127.0.0.1:2080",
-        help="HTTP proxy in host:port or URL form (default: 127.0.0.1:2080).",
+        default=None,
+        help=(
+            "Optional HTTP proxy in host:port or URL form. "
+            "If omitted, direct connection is used."
+        ),
     )
     parser.add_argument(
         "--descending",
@@ -54,7 +57,9 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def normalize_proxy(proxy: str) -> tuple[str, int, str]:
+def normalize_proxy(proxy: str | None) -> tuple[str, int, str] | None:
+    if not proxy:
+        return None
     proxy_url = proxy if "://" in proxy else f"http://{proxy}"
     parsed = urlparse(proxy_url)
     if not parsed.hostname or not parsed.port:
@@ -62,6 +67,15 @@ def normalize_proxy(proxy: str) -> tuple[str, int, str]:
             f"Invalid proxy value: {proxy!r}. Use host:port or full URL."
         )
     return parsed.hostname, parsed.port, proxy_url
+
+
+def configure_proxy_env(proxy_url: str | None) -> None:
+    keys = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]
+    for key in keys:
+        os.environ.pop(key, None)
+    if proxy_url:
+        for key in keys:
+            os.environ[key] = proxy_url
 
 
 def load_credentials(client_secret: Path, token_path: Path) -> Credentials:
@@ -88,13 +102,19 @@ def load_credentials(client_secret: Path, token_path: Path) -> Credentials:
     return creds
 
 
-def build_youtube_service(creds: Credentials, proxy_host: str, proxy_port: int) -> Any:
-    proxy_info = httplib2.ProxyInfo(
-        proxy_type=httplib2.socks.PROXY_TYPE_HTTP,
-        proxy_host=proxy_host,
-        proxy_port=proxy_port,
-    )
-    http = httplib2.Http(proxy_info=proxy_info)
+def build_youtube_service(
+    creds: Credentials, proxy_config: tuple[str, int, str] | None
+) -> Any:
+    if proxy_config:
+        proxy_host, proxy_port, _ = proxy_config
+        proxy_info = httplib2.ProxyInfo(
+            proxy_type=httplib2.socks.PROXY_TYPE_HTTP,
+            proxy_host=proxy_host,
+            proxy_port=proxy_port,
+        )
+        http = httplib2.Http(proxy_info=proxy_info)
+    else:
+        http = httplib2.Http()
     authed_http = google_auth_httplib2.AuthorizedHttp(creds, http=http)
     return build("youtube", "v3", http=authed_http, cache_discovery=False)
 
@@ -143,13 +163,11 @@ def main() -> int:
     output = Path(args.output).expanduser().resolve()
 
     try:
-        proxy_host, proxy_port, proxy_url = normalize_proxy(args.proxy)
-        # OAuth and Google client internals respect these env vars.
-        os.environ["HTTP_PROXY"] = proxy_url
-        os.environ["HTTPS_PROXY"] = proxy_url
+        proxy_config = normalize_proxy(args.proxy)
+        configure_proxy_env(proxy_config[2] if proxy_config else None)
 
         creds = load_credentials(client_secret, token_path)
-        youtube = build_youtube_service(creds, proxy_host, proxy_port)
+        youtube = build_youtube_service(creds, proxy_config)
         rows = fetch_liked_videos(youtube)
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
